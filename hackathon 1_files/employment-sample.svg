@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" role="img" aria-labelledby="title description">
+  <title id="title">Fictional employment proof concept</title>
+  <desc id="description">A generic employment confirmation worksheet with no real employer or employee details.</desc>
+  <rect width="480" height="300" rx="18" fill="#f4f0e9"/>
+  <rect x="28" y="18" width="424" height="264" rx="12" fill="#fff" stroke="#c6ad83" stroke-width="2"/>
+  <text x="52" y="59" fill="#654a24" font-family="Arial,sans-serif" font-size="21" font-weight="700">EMPLOYMENT CONFIRMATION</text>
+  <text x="52" y="96" fill="#736957" font-family="Arial,sans-serif" font-size="14">EMPLOYER: SAMPLE ORGANISATION</text>
+  <text x="52" y="129" fill="#736957" font-family="Arial,sans-serif" font-size="14">EMPLOYEE: FICTIONAL PERSON</text>
+  <text x="52" y="162" fill="#736957" font-family="Arial,sans-serif" font-size="14">REFERENCE: NONE · NO SEAL</text>
+  <rect x="40" y="231" width="400" height="30" rx="6" fill="#fbe8e5"/>
+  <text x="240" y="251" text-anchor="middle" fill="#a3332d" font-family="Arial,sans-serif" font-size="15" font-weight="800">SAMPLE — NOT VALID FOR OFFICIAL SUBMISSION</text>
+</svg>

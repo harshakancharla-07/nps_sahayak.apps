@@ -1,0 +1,1308 @@
+"use strict";
+
+const translations = {
+  en: {
+    navHome: "Home", navSchemes: "Explore schemes", navEligibility: "Check eligibility",
+    navApply: "Apply", navTrack: "Track application", navHelp: "Help", signIn: "Sign in",
+    heroTitle: "Your retirement. Your security. Your future.",
+    heroSubtitle: "Explore pension schemes, check basic eligibility and follow a clear application journey — in one place.",
+    exploreSchemes: "Explore schemes", checkEligibility: "Check eligibility"
+  },
+  hi: {
+    navHome: "मुखपृष्ठ", navSchemes: "योजनाएँ देखें", navEligibility: "पात्रता जाँचें",
+    navApply: "आवेदन करें", navTrack: "आवेदन ट्रैक करें", navHelp: "सहायता", signIn: "साइन इन",
+    heroTitle: "आपका सेवानिवृत्ति जीवन। आपकी सुरक्षा। आपका भविष्य।",
+    heroSubtitle: "पेंशन योजनाएँ देखें, प्रारंभिक पात्रता जाँचें और आवेदन की प्रगति जानें।",
+    exploreSchemes: "योजनाएँ देखें", checkEligibility: "पात्रता जाँचें"
+  },
+  te: {
+    navHome: "హోమ్", navSchemes: "పథకాలను చూడండి", navEligibility: "అర్హతను తనిఖీ చేయండి",
+    navApply: "దరఖాస్తు", navTrack: "దరఖాస్తు స్థితి", navHelp: "సహాయం", signIn: "సైన్ ఇన్",
+    heroTitle: "మీ పదవీ విరమణ. మీ భద్రత. మీ భవిష్యత్తు.",
+    heroSubtitle: "పెన్షన్ పథకాలను చూడండి, ప్రాథమిక అర్హతను తనిఖీ చేయండి, దరఖాస్తు పురోగతిని తెలుసుకోండి.",
+    exploreSchemes: "పథకాలను చూడండి", checkEligibility: "అర్హత తనిఖీ"
+  }
+};
+
+const state = {
+  schemes: [],
+  token: "",
+  user: null,
+  activeDraft: null,
+  selectedAge: "",
+  queuedScheme: "",
+  queuedRoute: "track",
+  language: "en",
+  frequency: "monthly",
+  contributionMode: "fixed",
+  valueMode: "nominal",
+  chartMode: "line",
+  projection: null,
+  grievanceDraft: null,
+  pendingGrievanceFile: null
+};
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+const schemeById = id => state.schemes.find(scheme => scheme.id === id);
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[char]);
+}
+
+async function api(path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
+  if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
+  const response = await fetch(path, { ...options, headers });
+  const contentType = response.headers.get("content-type") || "";
+  const payload = contentType.includes("application/json") ? await response.json() : await response.text();
+  if (!response.ok) {
+    const detail = payload && payload.detail;
+    const message = typeof detail === "string" ? detail : detail?.message || "The request could not be completed.";
+    const error = new Error(message);
+    error.detail = detail;
+    throw error;
+  }
+  return payload;
+}
+
+function notify(message, error = false) {
+  const toast = $("#toast");
+  toast.textContent = message;
+  toast.classList.toggle("error", error);
+  toast.classList.add("visible");
+  window.clearTimeout(notify.timeout);
+  notify.timeout = window.setTimeout(() => toast.classList.remove("visible"), 4000);
+}
+
+function navigate(route) {
+  const target = $(`#${route}View`);
+  if (!target) route = "home";
+  $$(".view").forEach(view => view.classList.toggle("active", view.id === `${route}View`));
+  $("#mainNav").classList.remove("open");
+  $("#menuToggle").setAttribute("aria-expanded", "false");
+  if (route === "apply") updateApplyAccess();
+  if (route === "track") refreshApplicantDashboard();
+  if (route === "admin") refreshAdminDashboard();
+  if (route === "documents") refreshMyDocuments();
+  if (route === "grievances") updateGrievanceAccess();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function schemeCard(scheme, recommended = false) {
+  return `<article class="scheme-card card">
+    <div class="scheme-card-top"><span class="scheme-icon" aria-hidden="true">${escapeHtml(scheme.name.slice(0, 1))}</span><span class="scheme-age">${recommended ? "Suggested starting point · " : ""}${escapeHtml(scheme.age)}</span></div>
+    <h3>${escapeHtml(scheme.name)}</h3><p>${escapeHtml(scheme.summary)}</p>
+    <p class="beneficiary"><strong>For:</strong> ${escapeHtml(scheme.beneficiaries)}</p>
+    <p class="benefit"><strong>Overview:</strong> ${escapeHtml(scheme.benefit)}</p>
+    <div class="card-actions"><button class="text-button" data-action="details" data-scheme="${escapeHtml(scheme.id)}">View details</button><button class="button button-primary button-small" data-action="apply-scheme" data-scheme="${escapeHtml(scheme.id)}">Apply</button></div>
+  </article>`;
+}
+
+function renderSchemes() {
+  const priorities = {
+    young: ["all-citizen", "corporate", "apy", "central-government", "state-government", "vatsalya"],
+    working: ["corporate", "all-citizen", "central-government", "state-government", "apy", "vatsalya"],
+    planning: ["all-citizen", "central-government", "state-government", "corporate", "apy", "vatsalya"],
+    senior: ["all-citizen", "apy", "central-government", "state-government", "corporate", "vatsalya"]
+  };
+  const order = priorities[state.selectedAge] || priorities.working;
+  const orderedSchemes = [...state.schemes].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  $("#homeRecommendationHint").textContent = `Recommendations are only a browsing aid for the ${ageLabel(state.selectedAge)} interface; check scheme rules and eligibility.`;
+  $("#homeSchemes").innerHTML = orderedSchemes.map((scheme, index) => schemeCard(scheme, index < 2)).join("");
+  renderFilteredSchemes();
+  const options = state.schemes.map(scheme => `<option value="${escapeHtml(scheme.id)}">${escapeHtml(scheme.name)}</option>`).join("");
+  $("#eligibilityScheme").innerHTML = options;
+  $("#applicationScheme").innerHTML = options;
+  renderEligibilityFields();
+  renderApplicationFields();
+}
+
+const DOCUMENT_GUIDES = [
+  {
+    key: "pan", name: "PAN card", image: "pan-sample.svg", documentType: "PAN card",
+    purpose: "An identity-related tax document that may be requested for a financial onboarding process. It is not required for every scheme or every applicant.",
+    fields: ["Name", "Date of birth", "Fictional PAN placeholder", "Photo / signature placeholder"],
+    who: "Only applicants whose selected authorised onboarding flow specifically requests it.",
+    how: `Check the Income Tax Department portal for current PAN application guidance and follow its linked authorised provider. <a href="https://www.incometax.gov.in/iec/foportal/" target="_blank" rel="noopener noreferrer">Visit the official Income Tax portal</a>.`,
+    unavailable: "Do not substitute another identity document unless the selected official onboarding flow explicitly accepts it. Ask the relevant provider what alternatives are permitted.",
+    schemeId: ""
+  },
+  {
+    key: "address", name: "Address proof", image: "address-sample.svg", documentType: "Address proof",
+    purpose: "Helps a receiving institution check the address information requested for a specific onboarding process.",
+    fields: ["Fictional name", "Fictional address", "Sample issuer", "Example validity date"],
+    who: "Only applicants whose selected scheme/provider requests address evidence.",
+    how: "Use a currently accepted document from the list supplied by the authorised scheme provider. Depending on that list, an accepted record may come from a public authority or regulated service provider.",
+    unavailable: "Check the selected provider's current acceptable-document list before using an alternative. Requirements differ; this demo cannot determine eligibility of a real document.",
+    schemeId: "all-citizen"
+  },
+  {
+    key: "photo", name: "Photograph", image: "photo-sample.svg", documentType: "Photograph",
+    purpose: "A clear portrait image, only if the selected official onboarding flow requests one.",
+    fields: ["Face visible in sample silhouette", "Plain illustrative background", "No real person depicted"],
+    who: "Applicants asked for a photograph in their chosen official flow.",
+    how: "Take a clear, recent digital photo in good lighting. Follow the exact size, file type and background specifications published by the relevant provider.",
+    unavailable: "Use the provider's instructions for obtaining or preparing a digital photograph. Do not upload a screenshot or image of another person.",
+    schemeId: ""
+  },
+  {
+    key: "bank", name: "Bank proof", image: "bank-sample.svg", documentType: "Bank account proof",
+    purpose: "A document that may help confirm account details when an authorised process requires it. This sample contains no real account information.",
+    fields: ["Fictional account holder", "Masked sample number", "Fictional bank label", "Placeholder IFSC"],
+    who: "Applicants asked for bank evidence by the specific scheme or provider.",
+    how: "If requested, obtain an accepted proof from your bank, such as a statement, passbook page or cancelled cheque only where the provider allows it.",
+    unavailable: "Contact the relevant provider or bank for the current acceptable alternatives. Never send account information through this demonstration.",
+    schemeId: "apy"
+  },
+  {
+    key: "employment", name: "Employment proof", image: "employment-sample.svg", documentType: "Employment proof",
+    purpose: "Illustrates the type of employment confirmation a participating employer or government department may be asked to provide.",
+    fields: ["Fictional employer", "Sample employee label", "No real employee number", "No official seal"],
+    who: "Only applicants whose selected employment-linked scheme requires employer or department confirmation.",
+    how: "Ask your employer's HR/payroll team or department office for the currently accepted proof and submission process.",
+    unavailable: "Contact the participating employer or scheme provider about acceptable alternatives. Do not upload workplace information to this demo.",
+    schemeId: "corporate"
+  },
+  {
+    key: "signature", name: "Signature image", image: "signature-sample.svg", documentType: "Signature",
+    purpose: "A digital signature sample to explain the concept; no real signature is shown.",
+    fields: ["Fictional signature mark", "Plain background", "SAMPLE watermark"],
+    who: "Only applicants who are explicitly asked for a signature file.",
+    how: "If required, sign on a clean sheet and scan or photograph it in good light. Follow the official provider's permitted format and dimensions.",
+    unavailable: "Ask the receiving provider about permitted alternatives or assisted submission; do not copy someone else's signature.",
+    schemeId: ""
+  },
+  {
+    key: "other", name: "Passport, OCI / NRI or other category evidence", image: "other-sample.svg", documentType: "Other supporting document",
+    purpose: "An abstract example of additional category-specific evidence that may be requested by a provider.",
+    fields: ["Fictional category label", "No passport number", "No government seal or machine-readable zone"],
+    who: "Applicants whose selected process requests nationality or residential-status evidence.",
+    how: "Consult the relevant NPS/CRA onboarding instructions for the exact document and accepted format. Obtain official travel or status records only through their issuing authorities.",
+    unavailable: "Contact the authorised onboarding provider to ask what alternative evidence, if any, it accepts.",
+    schemeId: ""
+  }
+];
+
+function renderDocumentGuides() {
+  $("#documentGuides").innerHTML = DOCUMENT_GUIDES.map(guide => `<article class="document-guide card" id="guide-${escapeHtml(guide.key)}">
+    <figure class="sample-document"><img src="/static/samples/${escapeHtml(guide.image)}" alt="Fictional ${escapeHtml(guide.name)} example labelled SAMPLE — NOT VALID FOR OFFICIAL SUBMISSION"><figcaption>SAMPLE — NOT VALID FOR OFFICIAL SUBMISSION</figcaption></figure>
+    <div class="document-guide-copy"><p class="eyebrow">Document reference and guidance</p><h2>${escapeHtml(guide.name)}</h2>
+      <p><strong>What is it?</strong> ${escapeHtml(guide.purpose)}</p>
+      <p><strong>Important fields in the illustration:</strong> ${guide.fields.map(escapeHtml).join(" · ")}</p>
+      <p><strong>Who needs it?</strong> ${escapeHtml(guide.who)}</p>
+      <details class="document-howto"><summary>How Can I Get This Document?</summary><p>${guide.how}</p><p><strong>If unavailable:</strong> ${escapeHtml(guide.unavailable)}</p></details>
+      <div class="card-actions"><button class="button button-outline" data-action="show-document-howto" data-guide="${escapeHtml(guide.key)}">How Can I Get This Document?</button><button class="button button-primary button-small" data-action="upload-guidance" data-guide="${escapeHtml(guide.key)}">Upload This Document</button></div>
+    </div>
+  </article>`).join("");
+}
+
+async function refreshMyDocuments() {
+  const container = $("#myDocuments");
+  if (!state.user) {
+    container.innerHTML = `<h2>My documents</h2><p>Sign in to see documents attached to your own applications.</p><button class="button button-outline" data-action="auth">Sign in</button>`;
+    return;
+  }
+  try {
+    const applications = await api("/api/applications");
+    const documents = applications.flatMap(item => item.documents.map(doc => ({
+      ...doc, reference: item.reference, scheme: item.scheme_name, applicationId: item.id
+    })));
+    container.innerHTML = `<div class="section-heading"><div><p class="eyebrow">Applicant dashboard</p><h2>My documents</h2></div><span class="status-chip">${documents.length} file(s)</span></div>
+      ${documents.length ? `<ul class="document-list personal-document-list">${documents.map(doc => `<li><div><strong>${escapeHtml(doc.original_name)}</strong><small>${escapeHtml(doc.scheme)} · ${escapeHtml(doc.reference)} · ${escapeHtml(doc.document_type)}</small></div><div class="document-actions"><span class="status-chip">${escapeHtml(doc.status)}</span><button class="text-button" data-action="download-my-document" data-app-id="${doc.applicationId}" data-id="${doc.id}" data-filename="${escapeHtml(doc.original_name)}">Download</button></div></li>`).join("")}</ul>` : `<p>No uploaded files yet. A scheme's application form lists the documents used in this demo.</p>`}
+      <p class="form-hint">Only files attached to your own applications are shown. Files are stored locally for demonstration and are not verified.</p>`;
+  } catch (error) {
+    container.innerHTML = `<h2>My documents</h2><p class="error-text">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+function openGuideUpload(key) {
+  const guide = DOCUMENT_GUIDES.find(item => item.key === key);
+  if (!guide) return;
+  state.pendingDocumentType = guide.documentType;
+  state.queuedScheme = guide.schemeId;
+  if (!state.user) {
+    state.queuedRoute = guide.schemeId ? "apply" : "documents";
+    openAuth();
+    return;
+  }
+  state.queuedRoute = "apply";
+  api("/api/applications").then(applications => {
+    const matchingDraft = applications.find(application =>
+      ["Draft", "Additional Documents Required"].includes(application.status) &&
+      (schemeById(application.scheme_id)?.required_documents || []).some(name => name.toLowerCase() === guide.documentType.toLowerCase())
+    );
+    if (matchingDraft) {
+      navigate("apply");
+      showDraft(matchingDraft);
+      $("#documentType").value = guide.documentType;
+      state.pendingDocumentType = "";
+    } else if (guide.schemeId) {
+      startApplication(guide.schemeId);
+      notify(`Choose and save a ${schemeById(guide.schemeId).name} draft first. Only the scheme's listed document types can be uploaded.`);
+    } else {
+      navigate("apply");
+      notify("Choose a scheme and create a draft first. This document may not be required by your selected scheme.");
+    }
+  }).catch(error => notify(error.message, true));
+}
+
+function updateGrievanceAccess() {
+  const signedIn = Boolean(state.user && state.user.role === "applicant");
+  $("#grievanceAuthPrompt").hidden = signedIn;
+  $("#grievanceWorkspace").hidden = !signedIn;
+  if (!signedIn) return;
+  const form = $("#grievanceForm");
+  form.elements.contact_name.value = state.user.name;
+  form.elements.contact_email.value = state.user.email;
+  form.elements.issue_date.max = new Date().toISOString().slice(0, 10);
+  const trackEmail = $("#grievanceTrackForm").elements.contact_email;
+  trackEmail.value = state.user.email;
+  trackEmail.readOnly = true;
+  refreshGrievances();
+}
+
+async function refreshGrievances() {
+  if (!state.user || state.user.role !== "applicant") return;
+  try {
+    const [grievances, applications] = await Promise.all([
+      api("/api/grievances"), api("/api/applications")
+    ]);
+    $("#grievanceApplication").innerHTML = `<option value="">Not related to an application</option>${applications.filter(item => item.status !== "Draft").map(item => `<option value="${item.id}">${escapeHtml(item.reference)} · ${escapeHtml(item.scheme_name)}</option>`).join("")}`;
+    $("#myGrievances").innerHTML = grievances.length
+      ? `<div class="dashboard-grid">${grievances.map(item => `<article class="grievance-card card"><div class="application-card-head"><div><p class="eyebrow">${escapeHtml(item.category)}</p><h3>${escapeHtml(item.reference)}</h3><small>${new Date(item.created_at).toLocaleDateString()}</small></div><span class="status-chip status-${statusSlug(item.status)}">${escapeHtml(item.status)}</span></div><p>${escapeHtml(item.subject)}</p><small>${escapeHtml(item.status_note || "Awaiting a demo officer update.")}</small><button class="text-button" data-action="track-grievance" data-reference="${escapeHtml(item.reference)}">View timeline →</button></article>`).join("")}</div>`
+      : `<div class="empty-state"><p>No demo grievances have been registered under this account.</p></div>`;
+  } catch (error) {
+    $("#myGrievances").innerHTML = `<p class="error-text">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+function statusSlug(status) {
+  return String(status).toLowerCase().replace(/[^a-z]+/g, "-").replace(/^-|-$/g, "");
+}
+
+function grievanceTimeline(grievance) {
+  const steps = ["Submitted", "Acknowledged", "Under Review", "Response Provided", "Resolved"];
+  const indexByStatus = {
+    Submitted: 0, Acknowledged: 1, "Under Review": 2, "Response Provided": 3,
+    "Further Action Required": 2, Resolved: 4
+  };
+  const current = indexByStatus[grievance.status] ?? 0;
+  return `<ol class="grievance-timeline">${steps.map((step, index) => `<li class="${index <= current ? "complete" : ""} ${step === grievance.status ? "current" : ""}"><span>${index < current ? "✓" : index + 1}</span><strong>${step}</strong><small>${index < grievance.events.length ? escapeHtml(new Date(grievance.events[index].created_at).toLocaleDateString()) : ""}</small></li>`).join("")}</ol>
+    ${grievance.status === "Further Action Required" ? `<div class="notice notice-warning"><strong>Further action requested:</strong> ${escapeHtml(grievance.status_note)} Follow the official provider's instructions if this concerns a real case.</div>` : ""}
+    ${grievance.status_note ? `<div class="notice notice-info"><strong>Latest update:</strong> ${escapeHtml(grievance.status_note)}</div>` : ""}`;
+}
+
+function renderGrievanceDetails(grievance) {
+  const location = $("#trackedGrievance");
+  location.innerHTML = `<article class="tracked-grievance-card card"><div class="application-card-head"><div><p class="eyebrow">${escapeHtml(grievance.category)}</p><h3>${escapeHtml(grievance.reference)}</h3><small>Submitted ${new Date(grievance.created_at).toLocaleString()}</small></div><span class="status-chip status-${statusSlug(grievance.status)}">${escapeHtml(grievance.status)}</span></div>
+    <h4>${escapeHtml(grievance.subject)}</h4><p>${escapeHtml(grievance.description)}</p>${grievanceTimeline(grievance)}
+    <p class="micro-copy">This timeline and all status updates are from the local demonstration only—not an official grievance system.</p></article>`;
+}
+
+function showGrievanceReview(values) {
+  state.grievanceDraft = values;
+  const summary = [
+    ["Name", values.contact_name], ["Category", values.category], ["Subject", values.subject],
+    ["Issue date", values.issue_date], ["Related application", values.application_id ? $("#grievanceApplication").selectedOptions[0].textContent : "None"]
+  ];
+  $("#grievanceReview").innerHTML = `<div class="notice notice-warning"><strong>Review before registering</strong><p>This creates a record only in the local demonstration. It is not sent to NPS Trust, PFRDA, a CRA or any other authority.</p></div>
+    <dl class="details-list">${summary.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>
+    <p><strong>Description:</strong> ${escapeHtml(values.description)}</p><p><strong>Supporting file:</strong> ${escapeHtml($("#grievanceFile").files[0]?.name || "None")}</p>
+    <div class="form-actions"><button type="button" class="button button-outline" data-action="edit-grievance">Edit details</button><button type="button" class="button button-primary" data-action="submit-grievance">Register demo grievance</button></div>`;
+  $("#grievanceReview").hidden = false;
+  $("#grievanceAcknowledgement").hidden = true;
+  $("#grievanceReview").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+async function submitGrievance() {
+  if (!state.grievanceDraft) return;
+  const grievance = await api("/api/grievances", {
+    method: "POST",
+    body: JSON.stringify(state.grievanceDraft)
+  });
+  let attachmentMessage = "";
+  const file = $("#grievanceFile").files[0];
+  if (file) {
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      await api(`/api/grievances/${encodeURIComponent(grievance.reference)}/documents`, { method: "POST", body: form });
+    } catch (error) {
+      attachmentMessage = `<p class="error-text">The grievance was registered, but its supporting file was not uploaded: ${escapeHtml(error.message)} You may retry by tracking the reference or continue without it.</p>`;
+    }
+  }
+  $("#grievanceReview").hidden = true;
+  $("#grievanceAcknowledgement").innerHTML = `<div class="notice notice-info"><strong>Demo grievance registered</strong><p>Keep this acknowledgement reference for the local demonstration. This is not an official case number.</p></div>
+    <p class="acknowledgement-reference">Reference: <strong id="acknowledgementReference">${escapeHtml(grievance.reference)}</strong></p>
+    <p>Status: <span class="status-chip">${escapeHtml(grievance.status)}</span></p>${attachmentMessage}
+    <div class="form-actions"><button class="button button-outline" data-action="copy-grievance-reference" type="button">Copy reference</button><button class="button button-outline" data-action="download-grievance-ack" type="button">Download acknowledgement</button><button class="button button-primary" data-action="track-grievance" data-reference="${escapeHtml(grievance.reference)}" type="button">View timeline</button></div>`;
+  $("#grievanceAcknowledgement").hidden = false;
+  $("#grievanceForm").reset();
+  state.grievanceDraft = null;
+  await Promise.all([refreshGrievances(), refreshApplicantDashboard()]);
+  if (!attachmentMessage) notify("Demo grievance registered. Keep the acknowledgement reference.");
+}
+
+async function trackGrievance(reference, email) {
+  const form = $("#grievanceTrackForm");
+  if (reference) form.elements.reference.value = reference;
+  if (email) form.elements.contact_email.value = email;
+  const grievance = await api("/api/grievances/track", {
+    method: "POST",
+    body: JSON.stringify({
+      reference: form.elements.reference.value.trim(),
+      contact_email: form.elements.contact_email.value.trim()
+    })
+  });
+  renderGrievanceDetails(grievance);
+}
+
+async function copyGrievanceReference() {
+  const reference = $("#acknowledgementReference")?.textContent;
+  if (!reference) return;
+  await navigator.clipboard.writeText(reference);
+  notify("Acknowledgement reference copied.");
+}
+
+function downloadGrievanceAcknowledgement() {
+  const reference = $("#acknowledgementReference")?.textContent;
+  if (!reference) return;
+  const text = `NPS Sahayak — Local Demonstration Acknowledgement\nReference: ${reference}\n\nThis is a fictional local demo record, not an official NPS/PFRDA grievance reference. Nothing was sent to an authority.\n`;
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${reference.toLowerCase()}-demo-acknowledgement.txt`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+function renderFilteredSchemes() {
+  const search = ($("#schemeSearch")?.value || "").trim().toLowerCase();
+  const filter = $("#ageFilter")?.value || "";
+  const filtered = state.schemes.filter(scheme => {
+    const textMatch = `${scheme.name} ${scheme.summary} ${scheme.beneficiaries}`.toLowerCase().includes(search);
+    const filterMatch = !filter ||
+      (filter === "minor" && scheme.id === "vatsalya") ||
+      (filter === "18-40" && ["apy", "corporate", "all-citizen"].includes(scheme.id)) ||
+      (filter === "18-85" && ["corporate", "all-citizen"].includes(scheme.id)) ||
+      (filter === "employee" && ["central-government", "state-government", "corporate"].includes(scheme.id));
+    return textMatch && filterMatch;
+  });
+  $("#allSchemes").innerHTML = filtered.length
+    ? filtered.map(schemeCard).join("")
+    : `<div class="empty-state card"><h2>No matching schemes</h2><p>Try a different search term or age filter.</p></div>`;
+}
+
+function openSchemeDetails(id) {
+  const scheme = schemeById(id);
+  if (!scheme) return;
+  $("#schemeDetails").innerHTML = `<p class="eyebrow">Scheme overview</p><h2>${escapeHtml(scheme.name)}</h2>
+    <p>${escapeHtml(scheme.summary)}</p><dl class="details-list">
+    <div><dt>Age / eligibility</dt><dd>${escapeHtml(scheme.age)}</dd></div>
+    <div><dt>Who it serves</dt><dd>${escapeHtml(scheme.beneficiaries)}</dd></div>
+    <div><dt>Overview</dt><dd>${escapeHtml(scheme.benefit)}</dd></div>
+    <div><dt>Demonstration documents</dt><dd>${scheme.required_documents.map(escapeHtml).join(", ")}</dd></div>
+    </dl><p class="micro-copy">Requirements shown here are illustrative only. Confirm current conditions with the authorised institution.</p>
+    <button class="button button-primary" data-action="apply-scheme" data-scheme="${escapeHtml(id)}">Start demo application</button>`;
+  $("#schemeDialog").showModal();
+}
+
+function field(label, key, type = "text", required = true, options = null, help = "") {
+  const name = escapeHtml(key);
+  let input;
+  if (options) {
+    input = `<select name="${name}" ${required ? "required" : ""}><option value="">Select…</option>${options.map(([value, text]) => `<option value="${escapeHtml(value)}">${escapeHtml(text)}</option>`).join("")}</select>`;
+  } else {
+    const attrs = type === "date" ? `max="${new Date().toISOString().slice(0, 10)}"` : "";
+    input = `<input name="${name}" type="${escapeHtml(type)}" ${attrs} ${required ? "required" : ""} ${type === "number" ? 'min="0" step="any"' : ""}>`;
+  }
+  return `<label>${escapeHtml(label)}${input}${help ? `<small>${escapeHtml(help)}</small>` : ""}</label>`;
+}
+
+function schemeSpecificFields(id, mode) {
+  if (id === "central-government") {
+    return field("Department", "department") + field("Employee ID", "employee_id") +
+      field("Date of joining", "date_of_joining", "date") + field("Designation", "designation") +
+      field("Basic pay (₹)", "basic_pay", "number", false) + field("Dearness allowance (₹)", "dearness_allowance", "number", false) +
+      field("PRAN, if allotted", "pran", "text", false);
+  }
+  if (id === "state-government") {
+    return field("State", "state") + field("Department", "department") + field("Employee ID", "employee_id") +
+      field("Date of appointment", "date_of_joining", "date") + field("Designation", "designation") +
+      field("State has adopted NPS (self-declared)", "state_adopted", "text", true, [["yes", "Yes"], ["no", "No"]]) +
+      field("Basic pay (₹)", "basic_pay", "number", false) + field("Dearness allowance (₹)", "dearness_allowance", "number", false) +
+      field("PRAN, if available", "pran", "text", false);
+  }
+  if (id === "corporate") {
+    return field("Company", "company") +
+      field("Employer participates in NPS (self-declared)", "employer_registered", "text", true, [["yes", "Yes"], ["no", "No"]]) +
+      field("Employee ID", "employee_id") + field("Date of joining", "date_of_joining", "date") +
+      field("Designation", "designation", "text", false) + field("Salary (₹)", "salary", "number", false) +
+      field("PRAN, if available", "pran", "text", false);
+  }
+  if (id === "all-citizen") {
+    return field("Occupation", "occupation") +
+      field("Residential status", "residential_status", "text", true, [["resident", "Resident"], ["nri", "NRI"], ["oci", "OCI"]]) +
+      field("Contribution preference (₹)", "contribution_preference", "number", false);
+  }
+  if (id === "vatsalya") {
+    return field("Parent / legal guardian name", "guardian_name") +
+      field("Guardian relationship to child", "guardian_relationship", "text", true, [["parent", "Parent"], ["guardian", "Legal guardian"]]);
+  }
+  if (id === "apy") {
+    return field("Savings bank / post office account available", "bank_account", "text", true, [["yes", "Yes"], ["no", "No"]]) +
+      field("Monthly pension option", "pension_amount", "text", true, [["1000", "₹1,000"], ["2000", "₹2,000"], ["3000", "₹3,000"], ["4000", "₹4,000"], ["5000", "₹5,000"]]) +
+      field("Are you or have you been an income-tax payer?", "income_tax_payer", "text", true, [["yes", "Yes"], ["no", "No"], ["unknown", "Not sure"]]) +
+      field("Nominee name", "nominee");
+  }
+  return "";
+}
+
+function renderEligibilityFields() {
+  if (!$("#eligibilityExtra")) return;
+  $("#eligibilityExtra").innerHTML = schemeSpecificFields($("#eligibilityScheme").value, "eligibility");
+}
+
+function renderApplicationFields() {
+  if (!$("#applicationFields")) return;
+  $("#applicationFields").innerHTML = `<h2 class="form-section-title">Applicant information</h2>
+    ${field("Full name", "full_name")}${field("Date of birth", "date_of_birth", "date")}
+    ${field("Mobile number", "mobile", "tel", true, null, "Use a fictional number for this demo.")}
+    ${field("Residential address", "address")}${field("State / union territory", "state")}${field("District", "district")}
+    ${field("PIN code", "pin_code", "text", true)}<h2 class="form-section-title">Scheme information</h2>
+    ${schemeSpecificFields($("#applicationScheme").value, "application")}
+    <div class="full-width"><p class="form-hint">Only the fields relevant to this scheme are shown. Do not enter account numbers, Aadhaar or PAN.</p></div>`;
+}
+
+function startApplication(id) {
+  state.queuedScheme = id || "";
+  if (window.location.hash !== "#apply") window.location.hash = "apply";
+  if (!state.user) {
+    state.queuedRoute = "apply";
+    openAuth();
+    return;
+  }
+  navigate("apply");
+  $("#applicationScheme").value = id || state.schemes[0]?.id || "";
+  renderApplicationFields();
+  $("#applicationForm").hidden = false;
+  $("#applyAuthPrompt").hidden = true;
+  $("#draftPanel").hidden = true;
+  $("#applicationResult").hidden = true;
+  state.activeDraft = null;
+}
+
+async function runEligibility(schemeId, fields) {
+  return api("/api/eligibility", { method: "POST", body: JSON.stringify({ scheme_id: schemeId, fields }) });
+}
+
+function resultMarkup(result) {
+  const heading = result.outcome === "eligible" ? "Preliminary checks passed"
+    : result.outcome === "not_eligible" ? "Preliminary check did not pass"
+      : "More information is needed";
+  const cls = result.outcome === "eligible" ? "success" : result.outcome === "not_eligible" ? "danger" : "warning";
+  const details = [...(result.reasons || []), ...(result.missing || []).map(item => `Please provide ${item}.`)];
+  return `<strong>${heading}</strong><ul>${details.length ? details.map(item => `<li>${escapeHtml(item)}</li>`).join("") : "<li>No obvious issue found in this preliminary check.</li>"}</ul><small>${escapeHtml(result.notice)}</small>`;
+}
+
+function formValues(form) {
+  return Object.fromEntries(new FormData(form).entries());
+}
+
+function openAuth() {
+  $("#authFeedback").textContent = "";
+  $("#authDialog").showModal();
+}
+
+function setAuthMode(mode) {
+  const register = mode === "register";
+  $("#authTitle").textContent = register ? "Create applicant account" : "Sign in";
+  $("#authSubmit").textContent = register ? "Create account" : "Sign in";
+  $("#registerNameWrap").hidden = !register;
+  $("#authForm [name=name]").required = register;
+  $("#authForm [name=password]").autocomplete = register ? "new-password" : "current-password";
+  $("#authModeToggle").textContent = register ? "I already have an account" : "Create an applicant account";
+  $("#authForm").dataset.mode = mode;
+}
+
+function updateApplyAccess() {
+  const signedIn = Boolean(state.user);
+  $("#applyAuthPrompt").hidden = signedIn;
+  $("#applicationForm").hidden = !signedIn || Boolean(state.activeDraft);
+  if (!signedIn) $("#draftPanel").hidden = true;
+}
+
+function showDraft(application) {
+  state.activeDraft = application;
+  $("#applicationForm").hidden = true;
+  const scheme = schemeById(application.scheme_id);
+  const latestDocuments = new Map();
+  application.documents.forEach(doc => latestDocuments.set(doc.document_type.toLowerCase(), doc));
+  const docs = scheme.required_documents.map(doc => {
+    const uploaded = latestDocuments.get(doc.toLowerCase());
+    const status = !uploaded ? "Required" : uploaded.status === "Rejected" ? "Rejected · upload a replacement" : `Uploaded · ${uploaded.status}`;
+    return `<li class="${uploaded && uploaded.status !== "Rejected" ? "done" : ""}"><span>${escapeHtml(doc)}</span><strong>${status}</strong></li>`;
+  }).join("");
+  const options = scheme.required_documents.map(doc => `<option value="${escapeHtml(doc)}">${escapeHtml(doc)}</option>`).join("");
+  const existingDocs = application.documents.length ? `<ul class="document-list">${application.documents.map(doc => `<li><span>${escapeHtml(doc.original_name)} · ${escapeHtml(doc.document_type)}</span><strong>${escapeHtml(doc.status)}</strong></li>`).join("")}</ul>` : "";
+  $("#draftPanel").innerHTML = `<div class="draft-heading"><div><p class="eyebrow">Draft reference</p><h2>${escapeHtml(application.reference)}</h2><p>${escapeHtml(scheme.name)} · ${escapeHtml(application.status)}</p></div><span class="status-chip">${escapeHtml(application.status)}</span></div>
+    <div class="notice notice-info">Upload the listed fictional supporting documents to continue. File types: PDF, JPG or PNG · Maximum 5 MB each.</div>
+    <h3>Required for this demonstration</h3><ul class="document-list">${docs}</ul>
+    <div class="upload-row"><label>Document type<select id="documentType">${options}</select></label><label>Choose file<input id="documentFile" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"></label><button class="button button-outline" data-action="upload-document" type="button">Upload</button></div>
+    ${existingDocs}
+    <div class="form-actions"><button class="button button-primary" data-action="submit-application" type="button">Review and submit</button><button class="text-button" data-route="track">Go to my dashboard</button></div>
+    <p class="micro-copy">Submission starts a simulated review only. No official account is created, and no SMS or email is sent.</p>`;
+  $("#draftPanel").hidden = false;
+  $("#applicationResult").hidden = true;
+}
+
+function statusProgress(status) {
+  if (status === "Draft") return `<p class="notice notice-info">This application is a draft and has not been submitted for review.</p>`;
+  const steps = ["Submitted", "Under Review", "Document Verification", "Final Review", "Decision"];
+  const map = { "Submitted": 0, "Under Review": 1, "Document Verification": 2, "Additional Documents Required": 2, "Final Review": 3, "Approved": 4, "Rejected": 4 };
+  const index = map[status] ?? 0;
+  return `<ol class="progress-track">${steps.map((step, i) => `<li class="${i <= index ? "complete" : ""} ${i === index ? "current" : ""}"><span>${i < index ? "✓" : i + 1}</span><small>${i === 4 ? escapeHtml(status === "Approved" || status === "Rejected" ? status : step) : step}</small></li>`).join("")}</ol>`;
+}
+
+async function refreshApplicantDashboard() {
+  const prompt = $("#trackAuthPrompt");
+  const dashboard = $("#applicantDashboard");
+  if (!state.user) {
+    prompt.hidden = false;
+    dashboard.hidden = true;
+    return;
+  }
+  prompt.hidden = true;
+  try {
+    const [applications, notifications, grievances] = await Promise.all([
+      api("/api/applications"), api("/api/notifications"), api("/api/grievances")
+    ]);
+    const cards = applications.length ? applications.map(item => `<article class="application-card card">
+      <div class="application-card-head"><div><p class="eyebrow">${escapeHtml(item.scheme_name)}</p><h3>${escapeHtml(item.reference)}</h3><small>Created ${new Date(item.created_at).toLocaleDateString()}</small></div><span class="status-chip">${escapeHtml(item.status)}</span></div>
+      ${statusProgress(item.status)}
+      <p class="form-hint">Indicative review target: 10–15 working days after a complete application is received. Demo timing only.</p>
+      ${item.review_note ? `<div class="notice notice-info"><strong>Officer note:</strong> ${escapeHtml(item.review_note)}</div>` : ""}
+      <p class="form-hint">${item.documents.length} document(s) · Preliminary outcome: ${escapeHtml(item.eligibility.outcome.replace("_", " "))}</p>
+      ${["Draft", "Additional Documents Required"].includes(item.status) ? `<button class="button button-outline" data-action="resume-draft" data-id="${item.id}">${item.status === "Draft" ? "Continue draft" : "Upload requested documents"}</button>` : ""}
+    </article>`).join("") : `<div class="empty-state card"><h2>No applications yet</h2><p>Your drafts and submitted applications will appear here.</p><button class="button button-primary" data-route="schemes">Explore schemes</button></div>`;
+    const notes = notifications.length ? `<div class="card notifications"><h2>In-platform notifications</h2><ul>${notifications.map(item => `<li><span>${escapeHtml(item.message)}</span><small>${new Date(item.created_at).toLocaleString()}</small></li>`).join("")}</ul></div>` : "";
+    const docs = applications.flatMap(item => item.documents.map(doc => ({ ...doc, application: item.reference, scheme: item.scheme_name })));
+    const pendingDocs = docs.filter(doc => doc.status === "Pending" || doc.status === "Rejected").length;
+    const grievanceCards = grievances.length ? `<div class="dashboard-grid">${grievances.slice(0, 3).map(item => `
+      <article class="application-card card"><div class="application-card-head"><div><p class="eyebrow">${escapeHtml(item.category)}</p><h3>${escapeHtml(item.reference)}</h3><small>${new Date(item.created_at).toLocaleDateString()}</small></div><span class="status-chip">${escapeHtml(item.status)}</span></div><p>${escapeHtml(item.subject)}</p><button class="text-button" data-action="track-grievance" data-reference="${escapeHtml(item.reference)}">View grievance →</button></article>`).join("")}</div>` : `<div class="empty-state card"><h2>No grievances yet</h2><p>Demo grievance history will appear here.</p><button class="button button-outline" data-route="grievances">Register a grievance</button></div>`;
+    dashboard.innerHTML = `<div class="dashboard-welcome"><div><p class="eyebrow">Welcome back</p><h2>${escapeHtml(state.user.name)}</h2></div><button class="text-button" data-action="logout">Sign out</button></div>
+      <div class="dashboard-shortcuts">
+        <button class="dashboard-shortcut card" data-route="calculator"><span>₹</span><strong>Pension calculator</strong><small>Explore illustrative projections</small></button>
+        <button class="dashboard-shortcut card" data-route="documents"><span>${docs.length}</span><strong>My documents</strong><small>${pendingDocs} pending or rejected · Guidance centre</small></button>
+        <button class="dashboard-shortcut card" data-route="grievances"><span>${grievances.length}</span><strong>My grievances</strong><small>Register or track a demo grievance</small></button>
+        <button class="dashboard-shortcut card" data-action="open-accessibility"><span>A+</span><strong>Accessibility settings</strong><small>Text size and age group</small></button>
+        <button class="dashboard-shortcut card" data-action="open-age"><span>↻</span><strong>Change age group</strong><small>Preserves your saved data</small></button>
+      </div>
+      <h2>Application tracking</h2><div class="dashboard-grid">${cards}</div>
+      <div class="card dashboard-grievances"><div class="section-heading"><div><p class="eyebrow">Your support cases</p><h2>My grievances</h2></div><button class="text-button" data-route="grievances">Register / track →</button></div>${grievanceCards}</div>${notes}`;
+    dashboard.hidden = false;
+  } catch (error) {
+    notify(error.message, true);
+  }
+}
+
+function adminApplicationCard(item) {
+  const docs = item.documents.length ? item.documents.map(doc => `<li><div><strong>${escapeHtml(doc.document_type)}</strong><small>${escapeHtml(doc.original_name)} · ${Math.ceil(doc.size_bytes / 1024)} KB · ${escapeHtml(doc.status)}</small>${doc.note ? `<small class="error-text">${escapeHtml(doc.note)}</small>` : ""}</div><div class="document-actions"><button class="text-button" data-action="download-document" data-id="${doc.id}">Download</button><select data-doc-status="${doc.id}"><option ${doc.status === "Pending" ? "selected" : ""}>Pending</option><option ${doc.status === "Verified" ? "selected" : ""}>Verified</option><option ${doc.status === "Rejected" ? "selected" : ""}>Rejected</option></select><input data-doc-reason="${doc.id}" placeholder="Reason if rejected"><button class="button button-small button-outline" data-action="review-document" data-id="${doc.id}">Save</button></div></li>`).join("") : "<li>No documents uploaded yet.</li>";
+  return `<article class="admin-application card">
+    <div class="application-card-head"><div><p class="eyebrow">${escapeHtml(item.scheme_name)} · ${escapeHtml(item.reference)}</p><h3>${escapeHtml(item.applicant_name)}</h3><small>${escapeHtml(item.applicant_email)} · ${item.working_days_in_review} working day(s)</small></div><span class="status-chip">${escapeHtml(item.status)}</span></div>
+    <details><summary>Applicant details and documents</summary><dl class="admin-fields">${Object.entries(item.fields).map(([key, value]) => `<div><dt>${escapeHtml(key.replaceAll("_", " "))}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl><h4>Uploaded documents</h4><ul class="document-list admin-documents">${docs}</ul></details>
+    <div class="review-controls"><label>Next status<select data-review-status="${item.id}">${["Under Review", "Document Verification", "Additional Documents Required", "Final Review", "Approved", "Rejected"].map(status => `<option ${status === item.status ? "selected" : ""}>${status}</option>`).join("")}</select></label><label>Officer note / reason<textarea data-review-note="${item.id}" rows="2" placeholder="Required for rejection or additional information"></textarea></label><button class="button button-primary button-small" data-action="review-application" data-id="${item.id}">Record review</button></div>
+    <details class="audit-details"><summary>Audit history</summary><div data-audit-for="${item.id}">Open to load audit history.</div></details>
+  </article>`;
+}
+
+function adminGrievanceCard(item) {
+  const documents = item.documents.length
+    ? `<ul class="document-list admin-documents">${item.documents.map(document => `<li><div><strong>${escapeHtml(document.original_name)}</strong><small>${Math.ceil(document.size_bytes / 1024)} KB · Supporting file</small></div><button class="text-button" data-action="download-grievance-document" data-reference="${escapeHtml(item.reference)}" data-document-id="${document.id}">Download</button></li>`).join("")}</ul>`
+    : `<p class="form-hint">No supporting file attached.</p>`;
+  const statuses = ["Acknowledged", "Under Review", "Response Provided", "Further Action Required", "Resolved"];
+  return `<article class="admin-application card admin-grievance-card">
+    <div class="application-card-head"><div><p class="eyebrow">${escapeHtml(item.category)} · ${escapeHtml(item.reference)}</p><h3>${escapeHtml(item.subject)}</h3><small>${escapeHtml(item.account_name)} · ${escapeHtml(item.contact_email)} · ${new Date(item.created_at).toLocaleDateString()}</small></div><span class="status-chip">${escapeHtml(item.status)}</span></div>
+    <p>${escapeHtml(item.description)}</p><details><summary>Supporting documents</summary>${documents}</details>
+    <div class="review-controls"><label>Next status<select data-grievance-status="${escapeHtml(item.reference)}">${statuses.map(status => `<option ${status === item.status ? "selected" : ""}>${escapeHtml(status)}</option>`).join("")}</select></label><label>Officer note<textarea data-grievance-note="${escapeHtml(item.reference)}" rows="2" placeholder="Required for response or further action"></textarea></label><button class="button button-primary button-small" data-action="review-grievance" data-reference="${escapeHtml(item.reference)}">Record update</button></div>
+  </article>`;
+}
+
+async function refreshAdminDashboard() {
+  const prompt = $("#adminAuthPrompt");
+  const dashboard = $("#adminDashboard");
+  if (!state.user || state.user.role !== "admin") {
+    prompt.hidden = false;
+    dashboard.hidden = true;
+    return;
+  }
+  prompt.hidden = true;
+  try {
+    const [summary, applications, grievances] = await Promise.all([
+      api("/api/admin/summary"), api("/api/admin/applications"), api("/api/admin/grievances")
+    ]);
+    dashboard.innerHTML = `<div class="dashboard-welcome"><div><p class="eyebrow">Local demonstration</p><h2>Review queue</h2></div><div class="admin-actions"><button class="button button-outline" data-action="export-report">Download CSV report</button><button class="text-button" data-action="logout">Sign out</button></div></div>
+      <div class="stats-grid"><div class="stat-card"><strong>${summary.total}</strong><span>Total applications</span></div><div class="stat-card"><strong>${summary.under_review}</strong><span>Under review</span></div><div class="stat-card"><strong>${summary.approved}</strong><span>Approved (demo)</span></div><div class="stat-card"><strong>${summary.over_15_working_days}</strong><span>Over 15 working days</span></div></div>
+      <div class="card scheme-stats"><h3>Scheme-wise applications</h3>${summary.by_scheme.map(item => `<span>${escapeHtml(item.scheme_name)} <strong>${item.count}</strong></span>`).join("") || "<p>No applications submitted.</p>"}</div>
+      <div class="filter-row admin-filters">
+        <label>Scheme<select id="adminSchemeFilter"><option value="">All schemes</option>${state.schemes.map(scheme => `<option value="${escapeHtml(scheme.id)}">${escapeHtml(scheme.name)}</option>`).join("")}</select></label>
+        <label>Status<select id="adminStatusFilter"><option value="">All statuses</option>${["Submitted", "Under Review", "Document Verification", "Additional Documents Required", "Final Review", "Approved", "Rejected"].map(status => `<option>${status}</option>`).join("")}</select></label>
+        <label>State / UT<input id="adminStateFilter" placeholder="Filter by state"></label>
+        <label>Submitted from<input id="adminFromFilter" type="date"></label>
+        <label>Submitted to<input id="adminToFilter" type="date"></label>
+      </div>
+      <div id="adminApplicationList" class="admin-list"></div>
+      <section class="admin-grievance-queue"><div class="section-heading"><div><p class="eyebrow">Local demonstration records</p><h2>Grievance review queue</h2></div><span class="status-chip">${grievances.length} record(s)</span></div>
+      <div class="admin-list">${grievances.map(adminGrievanceCard).join("") || `<div class="empty-state card"><p>No demo grievances to review.</p></div>`}</div></section>`;
+    const renderFilteredAdminApplications = () => {
+      const scheme = $("#adminSchemeFilter").value;
+      const status = $("#adminStatusFilter").value;
+      const stateName = $("#adminStateFilter").value.trim().toLowerCase();
+      const from = $("#adminFromFilter").value;
+      const to = $("#adminToFilter").value;
+      const filtered = applications.filter(item => {
+        const submitted = item.created_at.slice(0, 10);
+        const itemState = String(item.fields.state || "").toLowerCase();
+        return (!scheme || item.scheme_id === scheme) && (!status || item.status === status) &&
+          (!stateName || itemState.includes(stateName)) && (!from || submitted >= from) && (!to || submitted <= to);
+      });
+      $("#adminApplicationList").innerHTML = filtered.map(adminApplicationCard).join("") ||
+        `<div class="empty-state card"><h2>No matching applications</h2><p>Adjust or clear the filters.</p></div>`;
+    };
+    ["adminSchemeFilter", "adminStatusFilter", "adminStateFilter", "adminFromFilter", "adminToFilter"].forEach(id => {
+      $(`#${id}`).addEventListener("input", renderFilteredAdminApplications);
+      $(`#${id}`).addEventListener("change", renderFilteredAdminApplications);
+    });
+    renderFilteredAdminApplications();
+    dashboard.hidden = false;
+  } catch (error) {
+    notify(error.message, true);
+  }
+}
+
+function updateAge(group, resetSize = true) {
+  if (!["young", "working", "planning", "senior", "standard"].includes(group)) group = "standard";
+  document.body.dataset.age = group;
+  state.selectedAge = group;
+  $("#accessibilityAge").value = group;
+  $("#accessibilityDialog").dataset.age = group;
+  if (resetSize) setFontSize(ageFontSize(group));
+  renderSchemes();
+  try { sessionStorage.setItem("nps-age", group); } catch { /* Private browsing may disable storage. */ }
+}
+
+function ageLabel(group) {
+  return ({
+    young: "Young Adults",
+    working: "Working Professionals",
+    planning: "Retirement Planners",
+    senior: "Senior Citizens",
+    standard: "standard"
+  })[group] || "standard";
+}
+
+function ageFontSize(group) {
+  return ({ young: 16, working: 17, planning: 19, senior: 22, standard: 17 })[group] || 17;
+}
+
+function setFontSize(size, remember = true) {
+  const bounded = Math.min(30, Math.max(14, Number(size) || ageFontSize(state.selectedAge)));
+  document.body.style.setProperty("--body-size", `${bounded}px`);
+  const slider = $("#fontSizeSlider");
+  if (slider) slider.value = String(bounded);
+  const value = $("#fontSizeValue");
+  if (value) value.textContent = `${bounded}px`;
+  if (remember) {
+    try { sessionStorage.setItem("nps-font-size", String(bounded)); } catch { /* Private browsing may disable storage. */ }
+  }
+}
+
+function openAgeDialog() {
+  state.selectedAge = document.body.dataset.age || state.selectedAge || "working";
+  $$(".age-options button").forEach(button => button.classList.toggle("selected", button.dataset.age === state.selectedAge));
+  $("#ageSelectionHint").textContent = `${ageLabel(state.selectedAge)} selected.`;
+  $("#continueAge").disabled = false;
+  $("#welcomeDialog h2").textContent = "Change your age group";
+  $("#welcomeDialog").showModal();
+}
+
+function openAccessibilitySettings() {
+  $("#accessibilityDialog").showModal();
+  $("#accessibilityAge").value = state.selectedAge || "standard";
+  $("#fontSizeSlider").value = String(parseFloat(getComputedStyle(document.body).getPropertyValue("--body-size")) || ageFontSize(state.selectedAge));
+  $("#fontSizeValue").textContent = `${$("#fontSizeSlider").value}px`;
+}
+
+function applyLanguage(language) {
+  state.language = translations[language] ? language : "en";
+  document.documentElement.lang = state.language;
+  $$("[data-i18n]").forEach(node => {
+    const value = translations[state.language][node.dataset.i18n];
+    if (value) node.textContent = value;
+  });
+}
+
+const rupees = value => new Intl.NumberFormat("en-IN", {
+  style: "currency", currency: "INR", maximumFractionDigits: 0
+}).format(Number.isFinite(value) ? value : 0);
+
+function calculatorValues() {
+  return {
+    currentAge: $("#currentAge").value,
+    retirementAge: $("#retirementAge").value,
+    monthlyContribution: $("#monthlyContribution").value,
+    annualContribution: $("#annualContribution").value,
+    annualReturn: $("#assumedReturn").value,
+    annualIncrease: $("#annualIncrease").value,
+    inflation: $("#inflationAssumption").value,
+    annuityAllocation: $("#annuityAllocation").value,
+    annuityRate: $("#annuityRate").value,
+    frequency: state.frequency,
+    contributionMode: state.contributionMode
+  };
+}
+
+function chartValues(projection) {
+  if (state.valueMode === "nominal") return projection.points;
+  return projection.points.map(point => {
+    const discount = Math.pow(1 + projection.inflation / 100, point.year);
+    return {
+      year: point.year,
+      contributions: point.contributions / discount,
+      corpus: point.corpus / discount
+    };
+  });
+}
+
+function renderPensionChart(projection) {
+  const points = chartValues(projection);
+  const isReal = state.valueMode === "real";
+  const currencyCaption = isReal ? "Inflation-adjusted rupees" : "Nominal rupees";
+  const finalPoint = points[points.length - 1];
+  const chartGrowth = Math.max(0, finalPoint.corpus - finalPoint.contributions);
+  const investedFraction = finalPoint.corpus > 0
+    ? Math.max(0, Math.min(1, finalPoint.contributions / finalPoint.corpus))
+    : 1;
+  if (state.chartMode === "pie") {
+    const circumference = 2 * Math.PI * 72;
+    const investedLength = circumference * investedFraction;
+    $("#pensionChart").innerHTML = `<div class="pie-layout">
+      <svg viewBox="0 0 220 220" role="img" aria-labelledby="pieTitle pieDescription">
+        <title id="pieTitle">Invested amount and estimated growth</title>
+        <desc id="pieDescription">Invested ${escapeHtml(rupees(finalPoint.contributions))}; estimated growth ${escapeHtml(rupees(chartGrowth))}.</desc>
+        <circle cx="110" cy="110" r="72" fill="none" stroke="#d7e3ee" stroke-width="32"></circle>
+        <circle cx="110" cy="110" r="72" fill="none" stroke="#16845b" stroke-width="32" stroke-dasharray="${investedLength} ${circumference}" transform="rotate(-90 110 110)"></circle>
+        <text x="110" y="106" text-anchor="middle" class="pie-total">${escapeHtml(rupees(finalPoint.corpus))}</text>
+        <text x="110" y="128" text-anchor="middle" class="pie-subtitle">illustrative corpus</text>
+      </svg>
+      <ul class="chart-legend"><li><span class="legend-swatch invested"></span><span>Amount invested</span><strong>${rupees(finalPoint.contributions)}</strong></li><li><span class="legend-swatch growth"></span><span>Estimated growth</span><strong>${rupees(chartGrowth)}</strong></li></ul></div>`;
+    $("#chartCaption").textContent = `The circle compares contributions paid in with estimated investment growth. Values are ${currencyCaption.toLowerCase()} and depend on your assumptions.`;
+    return;
+  }
+
+  const width = 760;
+  const height = 300;
+  const left = 74;
+  const right = 26;
+  const top = 24;
+  const bottom = 54;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const maxValue = Math.max(1, ...points.flatMap(point => [point.corpus, point.contributions]));
+  const x = index => left + (points.length <= 1 ? 0 : index * plotWidth / (points.length - 1));
+  const y = value => top + plotHeight - value / maxValue * plotHeight;
+  const corpusPoints = points.map((point, index) => `${x(index)},${y(point.corpus)}`).join(" ");
+  const contributionPoints = points.map((point, index) => `${x(index)},${y(point.contributions)}`).join(" ");
+  const grid = [0, 1, 2, 3].map(step => {
+    const value = maxValue * step / 3;
+    const yy = y(value);
+    return `<line x1="${left}" y1="${yy}" x2="${width - right}" y2="${yy}" class="chart-gridline"></line><text x="${left - 8}" y="${yy + 4}" text-anchor="end" class="chart-axis">${escapeHtml(rupees(value))}</text>`;
+  }).join("");
+  const chartShapes = state.chartMode === "line"
+    ? `<polyline points="${contributionPoints}" class="chart-line contributions-line"></polyline><polyline points="${corpusPoints}" class="chart-line corpus-line"></polyline>${points.map((point, index) => `<circle cx="${x(index)}" cy="${y(point.corpus)}" r="${points.length > 35 ? 1.8 : 3.2}" class="chart-point"><title>Year ${point.year}: corpus ${rupees(point.corpus)}</title></circle>`).join("")}`
+    : points.slice(1).map((point, index) => {
+      const currentX = x(index + 1);
+      const barWidth = Math.max(2, Math.min(16, plotWidth / points.length * .29));
+      const corpusY = y(point.corpus);
+      const contributionY = y(point.contributions);
+      return `<rect x="${currentX - barWidth - 1}" y="${corpusY}" width="${barWidth}" height="${Math.max(1, top + plotHeight - corpusY)}" rx="2" class="chart-bar corpus-bar"><title>Year ${point.year}: corpus ${rupees(point.corpus)}</title></rect><rect x="${currentX + 1}" y="${contributionY}" width="${barWidth}" height="${Math.max(1, top + plotHeight - contributionY)}" rx="2" class="chart-bar contributions-bar"><title>Year ${point.year}: contributions ${rupees(point.contributions)}</title></rect>`;
+    }).join("");
+  $("#pensionChart").innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="growthTitle growthDescription">
+    <title id="growthTitle">${state.chartMode === "line" ? "Pension projection line graph" : "Pension projection bar graph"}</title>
+    <desc id="growthDescription">Yearly accumulated contributions and estimated corpus over ${projection.years} years, measured in ${currencyCaption.toLowerCase()}.</desc>
+    ${grid}<line x1="${left}" y1="${top + plotHeight}" x2="${width - right}" y2="${top + plotHeight}" class="chart-axis-line"></line>${chartShapes}
+    <text x="${left}" y="${height - 18}" class="chart-axis">Year 0</text><text x="${width - right}" y="${height - 18}" text-anchor="end" class="chart-axis">Year ${projection.years}</text>
+    <g class="chart-legend-svg"><rect x="${left}" y="7" width="12" height="8" class="corpus-bar"></rect><text x="${left + 17}" y="15">Corpus</text><rect x="${left + 93}" y="7" width="12" height="8" class="contributions-bar"></rect><text x="${left + 110}" y="15">Contributions</text></g>
+  </svg>`;
+  $("#chartCaption").textContent = `${state.chartMode === "line" ? "Line graph" : "Bar graph"} comparing total contributions with estimated accumulated corpus each year, in ${currencyCaption.toLowerCase()}. Estimates use the selected assumptions.`;
+}
+
+function renderAllocation(projection) {
+  const allocation = projection.corpus > 0 ? projection.annuityAmount / projection.corpus : 0;
+  $("#allocationVisual").innerHTML = `<div class="allocation-bar" role="img" aria-label="${Math.round(allocation * 100)} percent illustrative annuity allocation and ${Math.round((1 - allocation) * 100)} percent illustrative lump sum">
+      <span class="annuity-allocation" style="width:${allocation * 100}%"></span><span class="lump-allocation" style="width:${(1 - allocation) * 100}%"></span>
+    </div><div class="allocation-cards">
+      <article><span class="legend-swatch invested"></span><small>Illustrative annuity portion (${projection.allocation}%)</small><strong>${rupees(projection.annuityAmount)}</strong></article>
+      <article><span class="legend-swatch growth"></span><small>Illustrative lump-sum portion</small><strong>${rupees(projection.lumpSum)}</strong></article>
+      <article class="income-card"><small>Estimated monthly annuity income at ${projection.annuityRate}%</small><strong>${rupees(projection.monthlyAnnuity)} / month</strong></article>
+    </div>`;
+}
+
+function renderCalculator() {
+  try {
+    const projection = window.NpsCalculator.calculateProjection(calculatorValues());
+    state.projection = projection;
+    $("#calculatorError").hidden = true;
+    const selectedCorpus = state.valueMode === "real" ? projection.inflationAdjustedCorpus : projection.corpus;
+    const valueLabel = state.valueMode === "real" ? "Inflation-adjusted corpus" : "Estimated retirement corpus";
+    $("#calculatorStats").innerHTML = `<article class="calculator-stat"><span class="metric-icon">₹</span><small>Total amount invested</small><strong>${rupees(projection.totalInvested)}</strong><p>Contributions over ${projection.years} years</p></article>
+      <article class="calculator-stat"><span class="metric-icon">↗</span><small>Estimated investment growth</small><strong>${rupees(projection.estimatedReturns)}</strong><p>Corpus less contributions</p></article>
+      <article class="calculator-stat featured"><span class="metric-icon">◎</span><small>${valueLabel}</small><strong>${rupees(selectedCorpus)}</strong><p>${state.valueMode === "real" ? "In today's purchasing power" : "Nominal illustrative value"}</p></article>
+      <article class="calculator-stat"><span class="metric-icon">⌁</span><small>Inflation-adjusted corpus</small><strong>${rupees(projection.inflationAdjustedCorpus)}</strong><p>At ${projection.inflation}% annual inflation</p></article>`;
+    renderPensionChart(projection);
+    renderAllocation(projection);
+    $("#journeyContribution").textContent = projection.frequency === "monthly"
+      ? `${rupees(projection.monthlyContribution)} per month`
+      : `${rupees(projection.annualContribution)} per year`;
+    $("#journeyYearly").textContent = rupees(projection.annualContribution);
+    $("#journeyInvested").textContent = rupees(projection.totalInvested);
+    $("#journeyGrowth").textContent = rupees(projection.estimatedReturns);
+    $("#journeyCorpus").textContent = rupees(selectedCorpus);
+  } catch (error) {
+    state.projection = null;
+    $("#calculatorStats").innerHTML = "";
+    $("#pensionChart").innerHTML = "";
+    $("#allocationVisual").innerHTML = "";
+    $("#calculatorError").textContent = error.message;
+    $("#calculatorError").hidden = false;
+    $("#chartCaption").textContent = "";
+  }
+}
+
+function routeFromHash() {
+  const route = window.location.hash.slice(1);
+  if (["home", "schemes", "eligibility", "apply", "track", "calculator", "documents", "grievances", "admin", "help"].includes(route)) navigate(route);
+  else navigate("home");
+}
+
+document.addEventListener("click", async event => {
+  const frequencyButton = event.target.closest("[data-frequency]");
+  if (frequencyButton) {
+    if (state.frequency !== frequencyButton.dataset.frequency) {
+      if (frequencyButton.dataset.frequency === "yearly") {
+        $("#annualContribution").value = String(Number($("#monthlyContribution").value) * 12);
+      } else {
+        $("#monthlyContribution").value = String(Number($("#annualContribution").value) / 12);
+      }
+    }
+    state.frequency = frequencyButton.dataset.frequency;
+    $$("[data-frequency]").forEach(button => {
+      button.classList.toggle("selected", button === frequencyButton);
+      button.setAttribute("aria-pressed", String(button === frequencyButton));
+    });
+    $("#monthlyContributionLabel").hidden = state.frequency !== "monthly";
+    $("#annualContributionLabel").hidden = state.frequency !== "yearly";
+    renderCalculator();
+  }
+  const contributionModeButton = event.target.closest("[data-contribution-mode]");
+  if (contributionModeButton) {
+    state.contributionMode = contributionModeButton.dataset.contributionMode;
+    $$("[data-contribution-mode]").forEach(button => {
+      button.classList.toggle("selected", button === contributionModeButton);
+      button.setAttribute("aria-pressed", String(button === contributionModeButton));
+    });
+    $("#annualIncrease").disabled = state.contributionMode !== "increasing";
+    renderCalculator();
+  }
+  const valueModeButton = event.target.closest("[data-value-mode]");
+  if (valueModeButton) {
+    state.valueMode = valueModeButton.dataset.valueMode;
+    $$("[data-value-mode]").forEach(button => {
+      button.classList.toggle("selected", button === valueModeButton);
+      button.setAttribute("aria-pressed", String(button === valueModeButton));
+    });
+    renderCalculator();
+  }
+  const chartModeButton = event.target.closest("[data-chart-mode]");
+  if (chartModeButton) {
+    state.chartMode = chartModeButton.dataset.chartMode;
+    $$("[data-chart-mode]").forEach(button => {
+      button.classList.toggle("selected", button === chartModeButton);
+      button.setAttribute("aria-pressed", String(button === chartModeButton));
+    });
+    renderCalculator();
+  }
+  const returnScenarioButton = event.target.closest("[data-return-scenario]");
+  if (returnScenarioButton) {
+    $("#assumedReturn").value = returnScenarioButton.dataset.returnScenario;
+    $$("[data-return-scenario]").forEach(button => {
+      button.classList.toggle("selected", button === returnScenarioButton);
+      button.setAttribute("aria-pressed", String(button === returnScenarioButton));
+    });
+    renderCalculator();
+  }
+  const routeButton = event.target.closest("[data-route]");
+  if (routeButton) {
+    event.preventDefault();
+    const route = routeButton.dataset.route;
+    window.location.hash = route;
+    navigate(route);
+    return;
+  }
+  const action = event.target.closest("[data-action]");
+  if (!action) return;
+  const kind = action.dataset.action;
+  try {
+    if (kind === "auth") {
+      state.queuedRoute = ["#apply", "#documents", "#grievances", "#admin"].includes(location.hash)
+        ? location.hash.slice(1)
+        : "track";
+      openAuth();
+    }
+    if (kind === "close-auth") $("#authDialog").close();
+    if (kind === "open-accessibility") openAccessibilitySettings();
+    if (kind === "close-accessibility") $("#accessibilityDialog").close();
+    if (kind === "reset-accessibility") setFontSize(ageFontSize(state.selectedAge));
+    if (kind === "open-age") openAgeDialog();
+    if (kind === "show-document-howto") {
+      const guide = $(`#guide-${CSS.escape(action.dataset.guide)} .document-howto`);
+      if (guide) {
+        guide.open = true;
+        guide.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+    if (kind === "upload-guidance") openGuideUpload(action.dataset.guide);
+    if (kind === "edit-grievance") {
+      $("#grievanceReview").hidden = true;
+      $("#grievanceForm").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    if (kind === "submit-grievance") await submitGrievance();
+    if (kind === "track-grievance") {
+      window.location.hash = "grievances";
+      navigate("grievances");
+      await trackGrievance(action.dataset.reference, state.user?.email);
+    }
+    if (kind === "copy-grievance-reference") await copyGrievanceReference();
+    if (kind === "download-grievance-ack") downloadGrievanceAcknowledgement();
+    if (kind === "review-grievance") {
+      const reference = action.dataset.reference;
+      const status = $(`[data-grievance-status="${CSS.escape(reference)}"]`).value;
+      const note = $(`[data-grievance-note="${CSS.escape(reference)}"]`).value;
+      await api(`/api/admin/grievances/${encodeURIComponent(reference)}/review`, {
+        method: "POST", body: JSON.stringify({ status, note })
+      });
+      notify("Grievance status update saved.");
+      await refreshAdminDashboard();
+    }
+    if (kind === "download-grievance-document") {
+      const reference = encodeURIComponent(action.dataset.reference);
+      const response = await fetch(`/api/admin/grievances/${reference}/documents/${action.dataset.documentId}`, {
+        headers: { Authorization: `Bearer ${state.token}` }
+      });
+      if (!response.ok) throw new Error("Could not download the supporting file.");
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "grievance-supporting-document";
+      anchor.click();
+      URL.revokeObjectURL(url);
+    }
+    if (kind === "download-my-document") {
+      const response = await fetch(`/api/applications/${action.dataset.appId}/documents/${action.dataset.id}/download`, {
+        headers: { Authorization: `Bearer ${state.token}` }
+      });
+      if (!response.ok) throw new Error("Could not download your document.");
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = action.dataset.filename || "application-document";
+      anchor.click();
+      URL.revokeObjectURL(url);
+    }
+    if (kind === "details") openSchemeDetails(action.dataset.scheme);
+    if (kind === "apply-scheme") {
+      $("#schemeDialog").close();
+      startApplication(action.dataset.scheme);
+    }
+    if (kind === "logout") {
+      await api("/api/auth/logout", { method: "POST" });
+      state.token = "";
+      state.user = null;
+      state.activeDraft = null;
+      $("#accountButton").textContent = translations[state.language].signIn;
+      notify("You have signed out.");
+      if (location.hash === "#admin") navigate("admin");
+      else if (location.hash === "#apply") updateApplyAccess();
+      else refreshApplicantDashboard();
+    }
+    if (kind === "resume-draft") {
+      const applications = await api("/api/applications");
+      const draft = applications.find(item => item.id === Number(action.dataset.id));
+      if (draft) {
+        navigate("apply");
+        showDraft(draft);
+      }
+    }
+    if (kind === "upload-document") await uploadDocument();
+    if (kind === "submit-application") await submitDraft();
+    if (kind === "review-application") await reviewApplication(action.dataset.id);
+    if (kind === "review-document") await reviewDocument(action.dataset.id);
+    if (kind === "export-report") {
+      const response = await fetch("/api/admin/report.csv", { headers: { Authorization: `Bearer ${state.token}` } });
+      if (!response.ok) throw new Error("Could not export the report.");
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "nps-sahayak-report.csv";
+      anchor.click();
+      URL.revokeObjectURL(url);
+    }
+    if (kind === "download-document") {
+      const response = await fetch(`/api/admin/documents/${action.dataset.id}/download`, {
+        headers: { Authorization: `Bearer ${state.token}` }
+      });
+      if (!response.ok) throw new Error("Could not download the document.");
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "application-document";
+      anchor.click();
+      URL.revokeObjectURL(url);
+    }
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
+
+async function uploadDocument() {
+  const file = $("#documentFile")?.files[0];
+  if (!file || !state.activeDraft) {
+    notify("Choose a document file first.", true);
+    return;
+  }
+  const form = new FormData();
+  form.append("file", file);
+  const kind = encodeURIComponent($("#documentType").value);
+  await api(`/api/applications/${state.activeDraft.id}/documents?document_type=${kind}`, { method: "POST", body: form });
+  const latest = await api(`/api/applications/${state.activeDraft.id}`);
+  showDraft(latest);
+  notify("Document uploaded. It is pending demonstration review.");
+}
+
+async function submitDraft() {
+  if (!state.activeDraft) return;
+  const submitted = await api(`/api/applications/${state.activeDraft.id}/submit`, { method: "POST" });
+  state.activeDraft = null;
+  $("#draftPanel").hidden = true;
+  notify(`Application ${submitted.reference} submitted to the demonstration workflow.`);
+  navigate("track");
+}
+
+async function reviewApplication(id) {
+  const status = $(`[data-review-status="${id}"]`).value;
+  const reason = $(`[data-review-note="${id}"]`).value;
+  const updated = await api(`/api/admin/applications/${id}/review`, {
+    method: "POST", body: JSON.stringify({ status, reason })
+  });
+  notify(`Recorded status: ${updated.status}`);
+  await refreshAdminDashboard();
+}
+
+async function reviewDocument(id) {
+  const status = $(`[data-doc-status="${id}"]`).value;
+  const reason = $(`[data-doc-reason="${id}"]`).value;
+  const query = new URLSearchParams({ status, reason });
+  await api(`/api/admin/documents/${id}/status?${query}`, { method: "POST" });
+  notify("Document review saved.");
+  await refreshAdminDashboard();
+}
+
+document.addEventListener("submit", async event => {
+  if (event.target.id === "authForm") {
+    event.preventDefault();
+    const form = event.target;
+    const values = formValues(form);
+    const register = form.dataset.mode === "register";
+    $("#authFeedback").textContent = "Please wait…";
+    try {
+      if (register) {
+        await api("/api/auth/register", { method: "POST", body: JSON.stringify(values) });
+      }
+      const result = await api("/api/auth/login", {
+        method: "POST", body: JSON.stringify({ email: values.email, password: values.password })
+      });
+      state.token = result.token;
+      state.user = result.user;
+      $("#accountButton").textContent = result.user.name.split(/\s+/)[0];
+      $("#authDialog").close();
+      form.reset();
+      setAuthMode("login");
+      notify(`Signed in as ${result.user.name}.`);
+      if (result.user.role === "admin") navigate("admin");
+      else if (state.queuedRoute === "apply") startApplication(state.queuedScheme);
+      else navigate(state.queuedRoute);
+    } catch (error) {
+      $("#authFeedback").textContent = error.message;
+      $("#authFeedback").classList.add("error-text");
+    }
+    return;
+  }
+  if (event.target.id === "eligibilityForm") {
+    event.preventDefault();
+    try {
+      const result = await runEligibility($("#eligibilityScheme").value, formValues(event.target));
+      $("#eligibilityResult").innerHTML = resultMarkup(result);
+      $("#eligibilityResult").className = `result-box ${result.outcome}`;
+      $("#eligibilityResult").hidden = false;
+    } catch (error) {
+      notify(error.message, true);
+    }
+    return;
+  }
+  if (event.target.id === "grievanceForm") {
+    event.preventDefault();
+    const values = formValues(event.target);
+    delete values.grievance_consent;
+    values.application_id = values.application_id ? Number(values.application_id) : null;
+    showGrievanceReview(values);
+    return;
+  }
+  if (event.target.id === "grievanceTrackForm") {
+    event.preventDefault();
+    try {
+      await trackGrievance();
+    } catch (error) {
+      $("#trackedGrievance").innerHTML = `<p class="error-text" role="alert">${escapeHtml(error.message)}</p>`;
+    }
+    return;
+  }
+  if (event.target.id === "applicationForm") {
+    event.preventDefault();
+    try {
+      const fields = formValues(event.target);
+      const schemeId = $("#applicationScheme").value;
+      const result = await runEligibility(schemeId, fields);
+      if (result.outcome === "not_eligible") {
+        $("#applicationResult").innerHTML = resultMarkup(result);
+        $("#applicationResult").className = "result-box not_eligible";
+        $("#applicationResult").hidden = false;
+        return;
+      }
+      const draft = await api("/api/applications", {
+        method: "POST",
+        body: JSON.stringify({ scheme_id: schemeId, fields, consent: $("#applicationConsent").checked })
+      });
+      showDraft(draft);
+      if (state.pendingDocumentType && schemeById(schemeId).required_documents.includes(state.pendingDocumentType)) {
+        $("#documentType").value = state.pendingDocumentType;
+      }
+      state.pendingDocumentType = "";
+      notify("Draft saved. Upload the listed documents to submit.");
+    } catch (error) {
+      const detail = error.detail;
+      const message = detail && typeof detail === "object" && detail.fields
+        ? `Please complete: ${detail.fields.join(", ")}`
+        : error.message;
+      notify(message, true);
+    }
+  }
+});
+
+$("#authModeToggle").addEventListener("click", () => {
+  setAuthMode($("#authForm").dataset.mode === "register" ? "login" : "register");
+  $("#authFeedback").textContent = "";
+  $("#authFeedback").classList.remove("error-text");
+});
+$("#accountButton").addEventListener("click", () => {
+  if (!state.user) {
+    state.queuedRoute = location.hash === "#admin" ? "admin" : "track";
+    openAuth();
+  } else if (state.user.role === "admin") navigate("admin");
+  else navigate("track");
+});
+$("#applicationScheme").addEventListener("change", renderApplicationFields);
+$("#eligibilityScheme").addEventListener("change", renderEligibilityFields);
+$("#schemeSearch").addEventListener("input", renderFilteredSchemes);
+$("#ageFilter").addEventListener("change", renderFilteredSchemes);
+$("#menuToggle").addEventListener("click", () => {
+  const open = $("#mainNav").classList.toggle("open");
+  $("#menuToggle").setAttribute("aria-expanded", String(open));
+});
+$("#languageSelect").addEventListener("change", event => applyLanguage(event.target.value));
+$("#textSizeToggle").addEventListener("click", openAccessibilitySettings);
+$("#fontSizeSlider").addEventListener("input", event => setFontSize(event.target.value));
+$("#accessibilityAge").addEventListener("change", event => updateAge(event.target.value));
+$("#grievanceTrackForm").elements.contact_email.addEventListener("input", event => {
+  event.target.readOnly = Boolean(state.user && event.target.value.toLowerCase() === state.user.email.toLowerCase());
+});
+$("#refreshGrievances").addEventListener("click", refreshGrievances);
+$("#calculatorView").addEventListener("input", event => {
+  if (event.target.matches("input")) renderCalculator();
+});
+$("#precheckButton").addEventListener("click", async () => {
+  if (!$("#applicationForm").reportValidity()) return;
+  try {
+    const fields = formValues($("#applicationForm"));
+    const result = await runEligibility($("#applicationScheme").value, fields);
+    $("#applicationResult").innerHTML = resultMarkup(result);
+    $("#applicationResult").className = `result-box ${result.outcome}`;
+    $("#applicationResult").hidden = false;
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
+$("#welcomeForm").addEventListener("click", event => {
+  const card = event.target.closest("[data-age]");
+  if (!card) return;
+  state.selectedAge = card.dataset.age;
+  $$(".age-options button").forEach(button => button.classList.toggle("selected", button === card));
+  $("#ageSelectionHint").textContent = `${card.querySelector("span").textContent} selected.`;
+  $("#continueAge").disabled = false;
+});
+$("#continueAge").addEventListener("click", () => {
+  updateAge(state.selectedAge || "working");
+  $("#welcomeDialog").close();
+});
+$("#skipAge").addEventListener("click", () => {
+  updateAge("standard");
+  $("#welcomeDialog").close();
+});
+
+document.addEventListener("click", async event => {
+  const auditDetails = event.target.closest(".audit-details")?.querySelector("[data-audit-for]");
+  if (auditDetails && auditDetails.dataset.loaded !== "true") {
+    const id = auditDetails.dataset.auditFor;
+    try {
+      const logs = await api(`/api/admin/applications/${id}/audit`);
+      auditDetails.innerHTML = logs.length
+        ? `<ul class="audit-list">${logs.map(log => `<li><strong>${escapeHtml(log.action)}</strong><small>${escapeHtml(log.actor)} · ${new Date(log.created_at).toLocaleString()}</small><code>${escapeHtml(JSON.stringify(log.details))}</code></li>`).join("")}</ul>`
+        : "<p>No audit events recorded.</p>";
+      auditDetails.dataset.loaded = "true";
+    } catch (error) {
+      auditDetails.textContent = error.message;
+    }
+  }
+});
+
+async function init() {
+  try {
+    state.schemes = await api("/api/schemes");
+    renderDocumentGuides();
+    renderSchemes();
+    renderCalculator();
+    const rememberedAge = sessionStorage.getItem("nps-age");
+    if (rememberedAge) updateAge(rememberedAge, false);
+    else $("#welcomeDialog").showModal();
+    const rememberedSize = Number(sessionStorage.getItem("nps-font-size"));
+    if (Number.isFinite(rememberedSize) && rememberedSize >= 14 && rememberedSize <= 30) setFontSize(rememberedSize, false);
+    setAuthMode("login");
+    if (location.hash) routeFromHash();
+  } catch (error) {
+    notify(`Could not load the portal: ${error.message}`, true);
+  }
+}
+
+window.addEventListener("hashchange", routeFromHash);
+init();

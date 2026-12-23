@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" role="img" aria-labelledby="title description">
+  <title id="title">Fictional category evidence concept</title>
+  <desc id="description">A generic category checklist, not a passport or government travel document.</desc>
+  <rect width="480" height="300" rx="18" fill="#f3edf0"/>
+  <rect x="28" y="18" width="424" height="264" rx="12" fill="#fff" stroke="#c2a0ad" stroke-width="2"/>
+  <text x="52" y="58" fill="#613b4a" font-family="Arial,sans-serif" font-size="20" font-weight="700">CATEGORY EVIDENCE GUIDE</text>
+  <text x="52" y="104" fill="#725b63" font-family="Arial,sans-serif" font-size="14">CATEGORY: FICTIONAL EXAMPLE</text>
+  <text x="52" y="137" fill="#725b63" font-family="Arial,sans-serif" font-size="14">DOCUMENT NUMBER: NOT SHOWN</text>
+  <text x="52" y="170" fill="#725b63" font-family="Arial,sans-serif" font-size="14">NO SEAL · NO MACHINE-READABLE ZONE</text>
+  <rect x="40" y="231" width="400" height="30" rx="6" fill="#fbe8e5"/>
+  <text x="240" y="251" text-anchor="middle" fill="#a3332d" font-family="Arial,sans-serif" font-size="15" font-weight="800">SAMPLE — NOT VALID FOR OFFICIAL SUBMISSION</text>
+</svg>

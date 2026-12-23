@@ -1,0 +1,91 @@
+"use strict";
+
+(function publishCalculator(root, factory) {
+  const calculator = factory();
+  if (typeof module !== "undefined" && module.exports) module.exports = calculator;
+  root.NpsCalculator = calculator;
+})(globalThis, function createCalculator() {
+  function calculateProjection(values) {
+    const currentAge = Number(values.currentAge);
+    const retirementAge = Number(values.retirementAge);
+    const years = retirementAge - currentAge;
+    const annualReturn = Number(values.annualReturn);
+    const annualIncrease = values.contributionMode === "increasing"
+      ? Number(values.annualIncrease)
+      : 0;
+    const inflation = Number(values.inflation);
+    const allocation = Number(values.annuityAllocation);
+    const annuityRate = Number(values.annuityRate);
+    const frequency = values.frequency;
+    const contribution = frequency === "yearly"
+      ? Number(values.annualContribution)
+      : Number(values.monthlyContribution);
+    const numbers = [currentAge, retirementAge, annualReturn, annualIncrease, inflation, allocation, annuityRate, contribution];
+
+    if (numbers.some(value => !Number.isFinite(value))) throw new RangeError("Enter a number in every calculator field.");
+    if (currentAge < 18 || retirementAge <= currentAge || retirementAge > 100) {
+      throw new RangeError("Retirement age must be greater than current age and no higher than 100.");
+    }
+    if (annualReturn < 0 || annualReturn > 20 || annualIncrease < 0 || annualIncrease > 30 ||
+        inflation < 0 || inflation > 20 || allocation < 0 || allocation > 100 ||
+        annuityRate < 0 || annuityRate > 20 || contribution < 0) {
+      throw new RangeError("Use values within the displayed ranges.");
+    }
+    if (frequency !== "monthly" && frequency !== "yearly") {
+      throw new RangeError("Choose monthly or yearly contributions.");
+    }
+    if (contribution > (frequency === "yearly" ? 120_000_000 : 10_000_000)) {
+      throw new RangeError("Contribution must be within the displayed range.");
+    }
+
+    const monthlyRate = Math.pow(1 + annualReturn / 100, 1 / 12) - 1;
+    const months = years * 12;
+    let corpus = 0;
+    let totalInvested = 0;
+    const points = [{ year: 0, contributions: 0, corpus: 0 }];
+
+    for (let month = 1; month <= months; month += 1) {
+      const contributionYear = Math.floor((month - 1) / 12);
+      const yearlyMultiplier = Math.pow(1 + annualIncrease / 100, contributionYear);
+      const payment = frequency === "monthly"
+        ? contribution * yearlyMultiplier
+        : month % 12 === 0 ? contribution * yearlyMultiplier : 0;
+      corpus = corpus * (1 + monthlyRate) + payment;
+      totalInvested += payment;
+      if (month % 12 === 0 || month === months) {
+        points.push({
+          year: Math.ceil(month / 12),
+          contributions: totalInvested,
+          corpus
+        });
+      }
+    }
+
+    const estimatedReturns = Math.max(0, corpus - totalInvested);
+    const inflationAdjustedCorpus = corpus / Math.pow(1 + inflation / 100, years);
+    const annuityAmount = corpus * allocation / 100;
+    return {
+      currentAge,
+      retirementAge,
+      years,
+      frequency,
+      annualReturn,
+      annualIncrease,
+      inflation,
+      allocation,
+      annuityRate,
+      totalInvested,
+      estimatedReturns,
+      corpus,
+      inflationAdjustedCorpus,
+      annuityAmount,
+      lumpSum: corpus - annuityAmount,
+      monthlyAnnuity: annuityAmount * annuityRate / 100 / 12,
+      monthlyContribution: frequency === "monthly" ? contribution : contribution / 12,
+      annualContribution: frequency === "yearly" ? contribution : contribution * 12,
+      points
+    };
+  }
+
+  return { calculateProjection };
+});

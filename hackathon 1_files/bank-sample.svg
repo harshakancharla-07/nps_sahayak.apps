@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" role="img" aria-labelledby="title description">
+  <title id="title">Fictional bank proof concept</title>
+  <desc id="description">A fictional account summary with masked placeholders, not a bank statement.</desc>
+  <rect width="480" height="300" rx="18" fill="#eff4eb"/>
+  <rect x="24" y="18" width="432" height="264" rx="13" fill="#fff" stroke="#a8bc92" stroke-width="2"/>
+  <text x="48" y="57" fill="#3c5730" font-family="Arial,sans-serif" font-size="22" font-weight="700">ACCOUNT SUMMARY</text>
+  <text x="48" y="91" fill="#66745c" font-family="Arial,sans-serif" font-size="14">FICTIONAL BANK LABEL</text>
+  <path d="M48 112h384M48 158h384M48 204h384" stroke="#e0e7dc" stroke-width="2"/>
+  <text x="48" y="142" fill="#52634a" font-family="Arial,sans-serif" font-size="14">ACCOUNT HOLDER</text>
+  <text x="286" y="142" fill="#223b1c" font-family="Arial,sans-serif" font-size="15" font-weight="700">SAMPLE PERSON</text>
+  <text x="48" y="188" fill="#52634a" font-family="Arial,sans-serif" font-size="14">ACCOUNT NUMBER</text>
+  <text x="286" y="188" fill="#223b1c" font-family="Arial,sans-serif" font-size="15" font-weight="700">NOT PROVIDED</text>
+  <rect x="38" y="231" width="404" height="30" rx="6" fill="#fbe8e5"/>
+  <text x="240" y="251" text-anchor="middle" fill="#a3332d" font-family="Arial,sans-serif" font-size="15" font-weight="800">SAMPLE — NOT VALID FOR OFFICIAL SUBMISSION</text>
+</svg>

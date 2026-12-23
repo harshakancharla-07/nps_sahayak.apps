@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" role="img" aria-labelledby="title description">
+  <title id="title">Fictional signature image concept</title>
+  <desc id="description">An abstract mark that is not a real person's signature.</desc>
+  <rect width="480" height="300" rx="18" fill="#eef3f8"/>
+  <rect x="24" y="18" width="432" height="264" rx="12" fill="#fff" stroke="#a9bacb" stroke-width="2"/>
+  <text x="52" y="62" fill="#183c5b" font-family="Arial,sans-serif" font-size="20" font-weight="700">SIGNATURE IMAGE CONCEPT</text>
+  <path d="M73 151c23-41 22 38 44 2 15-24 8 34 31 4 21-27 21 18 42 3 19-14 25 15 43 2" fill="none" stroke="#70889e" stroke-width="5" stroke-linecap="round"/>
+  <path d="M65 183h314" stroke="#d4dee8" stroke-width="2"/>
+  <rect x="40" y="231" width="400" height="30" rx="6" fill="#fbe8e5"/>
+  <text x="240" y="251" text-anchor="middle" fill="#a3332d" font-family="Arial,sans-serif" font-size="15" font-weight="800">SAMPLE — NOT VALID FOR OFFICIAL SUBMISSION</text>
+</svg>

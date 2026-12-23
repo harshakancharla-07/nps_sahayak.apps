@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" role="img" aria-labelledby="title description">
+  <title id="title">Fictional photograph guidance</title>
+  <desc id="description">A neutral geometric portrait silhouette with no real person depicted.</desc>
+  <rect width="480" height="300" rx="18" fill="#f0eef7"/>
+  <rect x="150" y="18" width="180" height="264" rx="16" fill="#fff" stroke="#aaa0c3" stroke-width="2"/>
+  <circle cx="240" cy="116" r="42" fill="#b9b1cc"/>
+  <path d="M180 224c8-57 112-57 120 0v22H180z" fill="#b9b1cc"/>
+  <rect x="34" y="231" width="412" height="30" rx="6" fill="#fbe8e5"/>
+  <text x="240" y="251" text-anchor="middle" fill="#a3332d" font-family="Arial,sans-serif" font-size="15" font-weight="800">SAMPLE — NOT VALID FOR OFFICIAL SUBMISSION</text>
+</svg>

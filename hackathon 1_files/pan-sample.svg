@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" role="img" aria-labelledby="title description">
+  <title id="title">Fictional PAN document concept</title>
+  <desc id="description">An abstract demo worksheet with placeholders, clearly marked not an identity document.</desc>
+  <rect width="480" height="300" rx="18" fill="#eef3f8"/>
+  <rect x="18" y="18" width="444" height="264" rx="14" fill="#fff" stroke="#9eb0c2" stroke-width="2"/>
+  <text x="40" y="56" fill="#183c5b" font-family="Arial,sans-serif" font-size="21" font-weight="700">TAX DOCUMENT CONCEPT</text>
+  <text x="40" y="83" fill="#60758a" font-family="Arial,sans-serif" font-size="13">FICTIONAL PLACEHOLDERS ONLY · NOT AN ID CARD</text>
+  <rect x="40" y="108" width="92" height="104" rx="9" fill="#e1e9f1"/>
+  <circle cx="86" cy="148" r="20" fill="#a8bacb"/>
+  <path d="M53 198c5-25 61-25 66 0" fill="#a8bacb"/>
+  <text x="152" y="127" fill="#52677b" font-family="Arial,sans-serif" font-size="12">NAME</text>
+  <text x="152" y="148" fill="#183c5b" font-family="Arial,sans-serif" font-size="16" font-weight="700">SAMPLE PERSON</text>
+  <text x="152" y="178" fill="#52677b" font-family="Arial,sans-serif" font-size="12">IDENTIFIER</text>
+  <text x="152" y="198" fill="#183c5b" font-family="Arial,sans-serif" font-size="16" font-weight="700">NOT A REAL NUMBER</text>
+  <rect x="40" y="231" width="392" height="28" rx="6" fill="#fbe8e5"/>
+  <text x="236" y="250" text-anchor="middle" fill="#a3332d" font-family="Arial,sans-serif" font-size="15" font-weight="800">SAMPLE — NOT VALID FOR OFFICIAL SUBMISSION</text>
+</svg>
